@@ -1,12 +1,10 @@
-# 地渊珠宝匠 · 工作台助手
+[![地渊珠宝匠 · 工作台助手 AbyssProbe，点击查看高清封面](docs/AbyssProbe-cover.jpg)](docs/AbyssProbe-cover.png)
 
 **AbyssProbe** 是《[地渊珠宝匠](https://store.steampowered.com/app/3797790/)》的非官方中文 Mod。锤子、铲子用坏了，直接在加工台查看费用和用时，点一下就能维修。锯条或液罐耗尽时，也可以就地制作一个备用件。
 
 **[下载一键安装包 · 8.6 MiB](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/AbyssProbe-1.1.2-OneClick.zip)**　·　[仅下载 Lua 脚本](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/AbyssProbe-1.1.2-scripts.zip)　·　[更新记录](CHANGELOG.md)
 
 > **v1.1.2**　已测试 Steam Windows 版 1.0.5，使用 UE4SS 4.0.0。其他游戏版本的兼容性待确认。第一次安装请选择 **OneClick.zip**，无需另装 UE4SS。
-
-![加工台实机全景，锤子耐久耗尽后，右侧出现维修面板](docs/workbench.png)
 
 ## 安装与升级
 
@@ -39,6 +37,8 @@ Mods/
 </details>
 
 ## 在加工台上怎么用
+
+![加工台实机全景，锤子耐久耗尽后，右侧出现维修面板](docs/workbench.png)
 
 <table>
 <tr>
