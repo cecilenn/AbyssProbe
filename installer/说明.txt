@@ -1,0 +1,31 @@
+地渊珠宝匠  ·  工作台助手  @VERSION@
+适用于 Windows 版 Steam 游戏，测试版本 1.0.5。非官方 Mod。
+
+安装和升级
+1. 保存进度，完全退出游戏。
+2. 把整个 ZIP 解压到普通文件夹。请保留 Files 文件夹，勿在压缩包内运行。
+3. 双击 Install.cmd。看到绿色成功提示或 [OK] 后，按任意键关闭窗口。
+4. 正常通过 Steam 启动游戏。进入加工台，拿起已损坏的可维修工具即可查看弹窗。
+
+首次安装无需另下 UE4SS。请勿重复安装旧版 UI 补丁。
+找不到游戏时，可从 Steam 库右键游戏，选择「管理」→「浏览本地文件」。
+把包含 GCMC.exe 的整个游戏文件夹拖到 Install.cmd 上，或按提示粘贴完整路径。
+看到 [ERROR] 时请保留报错信息。遇到同名 DLL 冲突时请勿强制覆盖。
+
+卸载
+完全退出游戏后双击 Uninstall.cmd。也可将游戏文件夹拖到它上面。
+卸载移走本版本的脚本与启用标记，保留原有 UE4SS 和其他 Mod。
+仅当本包首次安装的加载器未被修改、没有其他 Mod 或 mods.txt 时，才会一起移走它。
+更新前和卸载时的原文件保存在游戏目录 GCMC\Binaries\Win64\AbyssProbe-Backups 下。
+需要恢复旧版时，退出游戏，把对应时间文件夹中 old 下的目标文件按原相对路径放回 Win64。
+
+说明
+安装器使用 Windows 自带的 Windows PowerShell 5.1，离线运行。不会修改存档。
+首次安装会把 dwmapi.dll 和 ue4ss 放入游戏的 GCMC\Binaries\Win64。
+已有配套 UE4SS 时保留其设置。如果 mods.txt 中明确设置 AbyssProbe : 0，会先备份并切换为 1。
+如果已有不同构建的 UE4SS 或使用自定义 Mod 路径，请自行确认兼容性并选用纯脚本包。
+加载成功时 ue4ss\UE4SS.log 中包含 Workbench UI @VERSION@ loaded。
+
+UE4SS 4.0.0，构建 30afe5ff
+https://github.com/UE4SS-RE/RE-UE4SS
+许可文件位于 Files\Win64\ue4ss\LICENSE。

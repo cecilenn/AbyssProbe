@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.lua -text
+*.cmd -text
+docs/UE4SS-LICENSE.txt -text
