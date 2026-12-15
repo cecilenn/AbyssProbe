@@ -51,7 +51,7 @@ def check(package, lab):
         if "Mods" not in p.parts:
             write(shared/p, (data/p).read_bytes())
     write(shared/ini, b"[General]\r\n; customized\r\n")
-    write(shared/lua, b"-- AbyssProbe 1.2.0\r\n")
+    write(shared/lua, b"-- AbyssProbe 1.2.2\r\n")
     cfg = shared/"ue4ss/Mods/mods.txt"
     content = "AbyssProbe : 0 ; 中文\r\nOther : 1\r\n".encode("utf-8-sig")
     write(cfg,content)
@@ -59,7 +59,7 @@ def check(package, lab):
     assert cfg.read_bytes() == content.replace(b": 0",b": 1")
     assert (shared/lua).read_bytes() == (data/lua).read_bytes()
     assert (shared/ini).read_bytes().endswith(b"; customized\r\n")
-    assert any(p.read_bytes().startswith(b"-- AbyssProbe 1.2.0") for p in (shared/"AbyssProbe-Backups").rglob("main.lua"))
+    assert any(p.read_bytes().startswith(b"-- AbyssProbe 1.2.2") for p in (shared/"AbyssProbe-Backups").rglob("main.lua"))
     run(shared,"Uninstall")
     assert (shared/proxy).exists() and cfg.read_bytes()==content
     write(shared/lua,b"-- AbyssProbe 99.0.0")

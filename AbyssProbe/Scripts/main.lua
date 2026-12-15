@@ -1,4 +1,4 @@
--- AbyssProbe 1.2.2 for ABYSSAL LAPIDARY 1.0.6 / UE4SS 4.0.0.
+-- AbyssProbe 1.3.0 for ABYSSAL LAPIDARY 1.0.6 / UE4SS 4.0.0.
 local ITEM = {
     data = "Data_17_B034672D4F65A1A6CEF7DFB95097F2B0",
     num = "Num_18_9A541F8F48D46343BB1898BF747E488D",
@@ -7,6 +7,7 @@ local ITEM = {
 }
 local TOOL = "/Game/AGCMC/OreAndGem/Workbench/Tool/BP_Tool.BP_Tool_C"
 local SPRAYER = "/Game/AGCMC/OreAndGem/Workbench/Tool/LiquidSpray/BP_Tool_Sprayer.BP_Tool_Sprayer_C"
+local COUNTER = "/Game/AGCMC/WorkPawns/ReceptionTable/BP_ReceptionTable.BP_ReceptionTable_C"
 local BENCH = "/Game/AGCMC/OreAndGem/Workbench/BP_Workbench.BP_Workbench_C"
 local TEXT = "/Game/AGCMC/UIMisc/TextStyles/WBP_GCMCText.WBP_GCMCText_C"
 local BUTTON = "/Game/AGCMC/UIMisc/WBPs/WBP_GCMCButton.WBP_GCMCButton_C"
@@ -53,10 +54,15 @@ local function displayName(pda)
     return pda.Name:ToString()
 end
 
+local function reception(b)
+    return valid(b) and b:GetClass():GetFName():ToString()=="BP_ReceptionTable_C"
+end
+
 local function activeBench()
     local controller = first("BP_GCMCPlayerController_C")
     if not controller then return nil end
     local bench = controller:GetViewTarget()
+    if reception(bench) and valid(bench.ToolHandling) then return bench,controller end
     local benchClass = StaticFindObject(BENCH)
     if not (valid(bench) and valid(benchClass) and bench:IsA(benchClass)) then return nil end
     local widget = bench.WBP_Workbench
@@ -82,51 +88,99 @@ end
 local function recipeFor(consumable)
     if not valid(consumable) then return nil end
     local suffix = consumable:GetFullName():match("%.Consumable_([%w_]+)$")
-    if not suffix or not (suffix == "SawBlade" or suffix:match("^SawBlade_") or suffix:match("^SprayCan_")) then
-        return nil
-    end
+    if not suffix then return end
+    local aliases={CorruptionSeedCan="CorruptionSeed"}
+    if suffix:match("^RepairCan_") then suffix="RepairCan" end
+    suffix=aliases[suffix] or suffix
     local name = "Misc_ConsumableBlueprint_" .. suffix
     local recipe = StaticFindObject(RECIPE_DIR .. name .. "." .. name)
-    if valid(recipe) and address(recipe.CraftTool) == address(consumable) then return recipe end
+    if valid(recipe) and (address(recipe.CraftTool)==address(consumable) or (suffix=="RepairCan" and valid(recipe.OreRecipe))) then return recipe end
+end
+
+local waiting={}
+local resource={SprayCan="Volume",FuelCan="Volume",RepairGreaseCan="Volume",
+    CorruptionSeedCan="Volume",ProbeCore="Uses"}
+local function details(item)
+    local t={}
+    item["Details_16_08FF735E42DE547762A391ADC75E158A"]:ForEach(function(k,v)
+        t[k:get():ToString()]=v:get():ToString()
+    end)
+    return t
 end
 
 local function snapshot(tool, bench)
-    if not valid(tool) or tool.IsPhantom or address(tool.BPWorkbench) ~= address(bench) then
-        return nil
-    end
+    if not valid(tool) or tool.IsPhantom then return end
+    local counter=reception(bench)
+    if counter then
+        if tool.StationId:ToString()~="Reception" and address(bench.ToolHandling.HeldTool)~=address(tool) then return end
+    elseif address(tool.BPWorkbench)~=address(bench) then return end
     local item = tool["Item Data"]
     local pda = item[ITEM.data]
     local guid = itemGuid(item)
     if not valid(pda) or not guid then return nil end
-    local sprayerClass = StaticFindObject(SPRAYER)
-    local isSprayer = valid(sprayerClass) and tool:IsA(sprayerClass)
+    local kind=tool.QuickConsumableType:ToString()
+    local field=resource[kind]
+    if counter and kind~="ProbeCore" then return end
     local remaining
-    if isSprayer then
-        local volume = {}
-        tool:GetCurrentVolume(volume, volume, volume)
-        if volume.MaxVolume > 0 then remaining = volume.Volume end
+    if field then
+        local d=details(item)
+        remaining=tonumber(d[field] or d["Max"..field])
     else
-        remaining = getDurability(tool)
+        remaining=getDurability(tool)
     end
     return {
         tool = tool, guid = guid, pda = pda, socket = socketItem(item),
-        remaining = remaining, isSprayer = isSprayer,
+        remaining=remaining, field=field, bench=bench, isSprayer=field~=nil,
     }
 end
 
+-- The game owns inventory transactions. Never synthesize a cartridge or
+-- change its details. An unopened stack may only store the maximum.
+local function usable(item,request)
+    if address(item[ITEM.data])~=address(request.target) or item[ITEM.num]<=0 then return false end
+    local d=details(item)
+    return (tonumber(d[request.field] or d["Max"..request.field]) or 0)>0
+end
+
+local function reload(request)
+    local now=snapshot(request.tool,request.bench)
+    if not now or now.guid~=request.key or now.field~=request.field
+        or address(now.pda)~=address(request.pda) or not valid(request.target) then return false end
+    if valid(now.socket) and (address(now.socket)~=address(request.target)
+        or not now.remaining or now.remaining>0) then return false end
+    local character=first("BP_CharacterSubsystem_C")
+    if not character then return false end
+    local candidates={}
+    character:GetItemListSnapshot(1,candidates)
+    for _,entry in ipairs(candidates) do
+        local item=entry:get()
+        if usable(item,request) then
+            request.tool:SelectConsumableCandidate(item)
+            log("selected "..request.name)
+            return true
+        end
+    end
+    return false
+end
+
 local function enqueue(before)
-    local recipe = recipeFor(before.socket)
-    if not recipe and (before.isSprayer or valid(before.socket) or not before.pda.CanRepair) then return end
+    local recipe
+    if before.field or (valid(before.socket) and before.socket:GetFName():ToString():match("^Consumable_SawBlade")) then
+        recipe=recipeFor(before.socket)
+    end
+    if before.field then
+        if not valid(before.socket) then return end
+    elseif not recipe and (valid(before.socket) or not before.pda.CanRepair) then return end
 
     local key = before.guid
     if (state.panel and state.panel.request.key == key and not state.panel.closing) then return end
     for _, pending in ipairs(state.queue) do
         if pending.key == key then return end
     end
-    local target = recipe and recipe.CraftTool or before.pda
-    local held = before.tool.BPWorkbench["Current Tool"]
+    local target = before.field and before.socket or (recipe and recipe.CraftTool or before.pda)
+    local held = not before.field and before.bench["Current Tool"]
     state.queue[#state.queue + 1] = {
-        key = key, tool = before.tool, pda = before.pda, recipe = recipe, target = target,
+        bench=before.bench, field=before.field, key = key, tool = before.tool, pda = before.pda, recipe = recipe, target = target,
         name = displayName(target), heldRepair = not recipe and address(held) == address(before.tool),
     }
     log("depleted " .. state.queue[#state.queue].name)
@@ -210,7 +264,9 @@ local function quote(request, bench)
         station = station, character = character, time = time, price = price, minutes = minutes,
         materials = names,
     }
-    if recipe and (recipe.CraftOutputCount ~= 1 or recipe.ConsumeBlueprintOnCraft or valid(recipe.OreRecipe)) then
+    if request.field and recipe and valid(recipe.OreRecipe) then
+        result.reason = "工具台选矿制作，返回自动装同款"
+    elseif recipe and (recipe.CraftOutputCount ~= 1 or recipe.ConsumeBlueprintOnCraft or valid(recipe.OreRecipe)) then
         result.reason = "此配方需要到工具台制作"
     elseif recipe and itemCount(character, recipe) < 1 then
         result.reason = "尚未获得对应蓝图"
@@ -237,6 +293,17 @@ local function quote(request, bench)
     return result
 end
 
+local function outputCount(character,request)
+    if not request.field then return itemCount(character,request.target) end
+    local items,total={},0
+    character:GetItemListSnapshot(1,items)
+    for _,entry in ipairs(items) do
+        local item=entry:get()
+        if usable(item,request) then total=total+item[ITEM.num] end
+    end
+    return total
+end
+
 local function perform(request, offer)
     local station, recipe = offer.station, request.recipe
     if not recipe then
@@ -251,7 +318,7 @@ local function perform(request, offer)
         return nil, "未能确认维修结果"
     end
 
-    local before = itemCount(offer.character, request.target)
+    local before = outputCount(offer.character,request)
     local oldCount, oldRecipe, oldPayment = station.BatchCount, station.BatchRecipe, station.BatchPaymentOK
     station.BatchCount = 1
     station.BatchRecipe = recipe
@@ -261,7 +328,7 @@ local function perform(request, offer)
     -- CommitBatchCraft rolls back debited materials on a declined payment.
     if ok then station.BatchPaidMaterials:Empty() end
     if not ok then log(errorMessage) end
-    if ok and paid and itemCount(offer.character, request.target) == before + 1 then return true end
+    if ok and paid and outputCount(offer.character,request) == before + 1 then return true end
     return nil, "未能确认制作结果"
 end
 
@@ -271,7 +338,7 @@ local function blockTool(panel, over)
     local handler = panel.blockedHandler
     if over then
         if not valid(handler) then
-            local bench = panel.request.tool.BPWorkbench
+            local bench = panel.request.bench
             if not valid(bench) or address(bench) ~= state.bench or not valid(bench.ToolHandling) then return end
             handler = bench.ToolHandling
             handler:SetUseBlocked(FName("AbyssProbePanel"), true)
@@ -384,7 +451,7 @@ local function showPanel(request, offer, controller)
 end
 
 local finderClick
--- AbyssProbe Workbench UI 1.2.2 BEGIN
+-- AbyssProbe Workbench UI 1.3.0 BEGIN
 -- Inserted inside main.lua. Keep the original panel as a fallback for incompatible builds.
 do
     local classicShow, classicOffer = showPanel, setOffer
@@ -636,7 +703,7 @@ do
         end
         p.hint = "维修后恢复全部耐久"
         if r.recipe then
-            p.hint = "成品放入背包，需手动装配"
+            p.hint = r.field and "制作后自动装填同种耗材" or "成品放入背包，需手动装配"
         else
             local ok,_,maximum = pcall(getDurability,r.tool)
             if ok and maximum and maximum>0 then
@@ -667,7 +734,7 @@ do
             local p = {request=request,controller=controller,opacity=0,closing=false,styled=true}
             local ok,err = pcall(build,p,offer)
             if ok then
-                log("UI 1.2.2 panel " .. request.name)
+                log("UI 1.3.0 panel " .. request.name)
                 return true
             end
             if valid(p.root) then p.root:RemoveFromParent() end
@@ -694,24 +761,172 @@ do
     -- Gem finder. Only paint decorations; never change the native storage
     -- material, item visibility, selection or the order of either list.
     local finder
-    local crimson=color(2.35,.002,.03,.30)
-    local halo=color(1.5,.001,.021,.085)
     local rose=color(1,.34,.32)
+    -- Glow for matched items: soft red spill, hot red body, white-hot core.
+    local glow1=color(1,.02,.04,.12)
+    local glow2=color(1,.04,.06,.30)
+    local glow3=color(1,.09,.10,.86)
+    local glow4=color(1,.42,.36,1)
+    local glow5=color(1,.96,.90,1)
     local detailsKey="Details_16_08FF735E42DE547762A391ADC75E158A"
+    local DEBUG=false
+    local function dlog(msg)
+        if not DEBUG then return end
+        local f=io.open("AbyssProbe_FinderDebug.txt","a")
+        if f then f:write(os.date("%H:%M:%S")," ",tostring(msg),"\n") f:close() end
+    end
+    local TYPE_NAMES={
+        Material_Rock="岩石", Material_Crystal="晶体", Material_NobleCrystal="高贵晶体",
+        Material_BaseMetal="贱金属", Material_NobleMetal="贵金属", Material_Corundum="刚玉",
+        Material_Diamond="钻石", Material_JadeLike="玉石", Material_Organic="有机物",
+        Material_Vasternity="维斯特尼", Material_Waste="废料", Material_CorruptedRock="腐化岩",
+    }
     local function percent(v)
         if v and v>=0 and v<=1 then return math.floor(v*100+.5) end
     end
-    local function readStone(z)
+    local function textOf(v)
+        if v==nil then return end
+        if type(v)=="string" then return v end
+        local ok,s=pcall(function() return v:ToString() end)
+        if ok and s~=nil then return tostring(s) end
+    end
+    local function fnameToText(v)
+        if v==nil then return end
+        if type(v)=="string" then return v end
+        local ok,s=pcall(function() return v:ToString() end)
+        if ok and s~=nil then return tostring(s) end
+        local ok2,s2=pcall(function() return v:GetPlainNameString() end)
+        if ok2 and s2~=nil then return tostring(s2) end
+        local ok3,s3=pcall(function() return tostring(v) end)
+        if ok3 and s3 and s3~="" and not s3:find("^FName") then return s3 end
+    end
+    -- LinearColor from a struct out-parameter table.
+    local function readLinear(c)
+        if c==nil then return end
+        local ok,r,g,b=pcall(function() return c.R,c.G,c.B end)
+        if ok and type(r)=="number" and type(g)=="number" and type(b)=="number" then
+            return color(r,g,b,1)
+        end
+    end
+    -- Gem button colours: the mineral's own colour as fill; the label takes the
+    -- complementary colour, adjusted so it stays readable on that fill.
+    local function gemTint(c)
+        if not c then return end
+        local r,g,b=c.R,c.G,c.B
+        local lum=.2126*r+.7152*g+.0722*b
+        local ir,ig,ib=1-r,1-g,1-b
+        if lum>.45 then ir,ig,ib=ir*.22+.01,ig*.22+.01,ib*.22+.01
+        else ir,ig,ib=ir*.75+.25,ig*.75+.25,ib*.75+.25 end
+        local br,bg,bb=r,g,b
+        if lum<.045 then br,bg,bb=r+.09,g+.09,b+.09 end
+        return {bg=color(br,bg,bb,1),text=color(ir,ig,ib,1),
+            hoverBg=color(math.min(1,br*.62+.30),math.min(1,bg*.62+.30),math.min(1,bb*.62+.30),1),
+            border=color(math.min(1,br*.55+.28),math.min(1,bg*.55+.28),math.min(1,bb*.55+.28),1),
+            hoverBorder=color(1,.965,.89,1)}
+    end
+    local function isObject(v)
+        if v==nil then return false end
+        local ok,ok2=pcall(function() return v:IsValid() end)
+        return ok and ok2==true
+    end
+    local function materialInfo(p,mat)
+        if type(mat)~="table" then return end
+        local name=textOf(mat.MineralName)
+        if not name or name=="" then return end
+        local info={name=name,rank=mat.GemRank}
+        info.color=readLinear(mat.Color)
+        if isObject(mat.Texture) then
+            local ok,ok2=pcall(function() return mat.Texture:IsA(StaticFindObject("/Script/Engine.Texture2D")) end)
+            if ok and ok2 then info.texture=mat.Texture end
+        end
+        local asset=mat.OreAsMaterial
+        if isObject(asset) then
+            local ok,n=pcall(function() return asset.Name:ToString() end)
+            if ok and n and tostring(n)~="" then info.type=tostring(n) end
+            if not info.type then
+                local ok2,an=pcall(function() return asset:GetName() end)
+                if ok2 and an then info.type=TYPE_NAMES[tostring(an)] or tostring(an) end
+            end
+        end
+        return info
+    end
+    local function tableRowNames()
+        local dt=StaticFindObject("/Game/AGCMC/OreAndGem/DT_MineralMaterial.DT_MineralMaterial")
+        local lib=StaticFindObject("/Script/Engine.Default__DataTableFunctionLibrary")
+        if not (isObject(dt) and isObject(lib)) then return end
+        local out={}
+        local ok=pcall(function() lib:GetDataTableRowNames(dt,out) end)
+        if ok and type(out)=="table" then return out end
+    end
+    local function buildCatalog(p)
+        local cat={byName={},byRow={},list={}}
+        local rows=tableRowNames()
+        local total=rows and #rows or 0
+        dlog("catalog rows="..tostring(total))
+        for i=0,total-1 do
+            local outName,mat={},{}
+            local ok=pcall(function() p.names:GetMineralMaterialByIndex(i,p.controller,outName,mat) end)
+            if ok then
+                local info=materialInfo(p,mat)
+                if info then
+                    local row=fnameToText(outName and outName.Name)
+                    if not row and rows then row=fnameToText(rows[i+1]) end
+                    if row then cat.byRow[row]=info end
+                    cat.byName[info.name]=info
+                    cat.list[#cat.list+1]=info
+                end
+                if i==0 then
+                    local keys={}
+                    if type(mat)=="table" then for k in pairs(mat) do keys[#keys+1]=tostring(k) end end
+                    dlog("row0 outName="..tostring(outName and outName.Name).." matkeys="..table.concat(keys,","))
+                end
+            elseif i==0 then
+                dlog("row0 call failed")
+            end
+        end
+        dlog("catalog built="..#cat.list)
+        return cat
+    end
+    local function findByText(p,text)
+        local cat=p.catalog
+        if not cat or not text or text=="" then return end
+        local hit=cat.byName[text] or cat.byRow[text]
+        if hit then return hit end
+        for _,info in ipairs(cat.list) do
+            if info.name and (text:find(info.name,1,true) or info.name:find(text,1,true)) then return info end
+        end
+    end
+    local function materialByRow(p,row)
+        if not row or row=="" then return end
+        p.mats=p.mats or {}
+        local cached=p.mats[row]
+        if cached~=nil then return cached or nil end
+        local result
+        local out={}
+        local ok=pcall(function() p.names:GetIndexFromMaterialName(FName(row),p.controller,out) end)
+        local idx=ok and (out["Material Index"] or out.MaterialIndex or out.Material_Index or out[1]) or nil
+        if idx then
+            local outName,mat={},{}
+            local ok2=pcall(function() p.names:GetMineralMaterialByIndex(idx,p.controller,outName,mat) end)
+            if ok2 then result=materialInfo(p,mat) end
+        end
+        p.mats[row]=result or false
+        return result
+    end
+    local function readStone(p,z)
         local name,index,material,dmg,quality={},{},{},{},{}
         z:GetMajorMineral(name,index,material)
         -- A stored gem can have a valid main material but no identification
         -- entry yet. Use the same main material for the menu and the frames.
-        if not material.MineralName then return end
+        local display=textOf(material.MineralName)
+        if not display then return end
+        local info=findByText(p,display) or materialInfo(p,material)
         z:GetDamagedRatio(dmg)
         z:GetMajorMaterialDominantMineralQuality(quality)
-        return {name=material.MineralName:ToString(),rank=material.GemRank,
+        return {name=display,rank=material.GemRank,
             damage=percent(dmg.Value),raw=dmg.Value,
-            quality=quality.MineralQuality,ore=z}
+            quality=quality.MineralQuality,ore=z,
+            kindColor=info and info.color,kindTexture=info and info.texture,mtype=info and info.type}
     end
     local function readGem(p,item)
         local t={}
@@ -721,16 +936,23 @@ do
         local r={}
         p.names:GetSimpleGemNameFromItemData(item,p.controller,r)
         local raw=tonumber(t.DamageRatio)
-        return {name=r.Name and r.Name:ToString() or t.MineralRowName or "",
-            damage=percent(raw),raw=raw,
-            quality=tonumber(t.MineralQuality),score=tonumber(t.FacetScore)}
+        local name=r.Name and r.Name:ToString() or t.MineralRowName or ""
+        local info=findByText(p,name)
+            or (t.MineralRowName and findByText(p,t.MineralRowName))
+            or (t.MineralRowName and materialByRow(p,t.MineralRowName))
+        return {name=name,damage=percent(raw),raw=raw,
+            quality=tonumber(t.MineralQuality),score=tonumber(t.FacetScore),
+            kindColor=info and info.color,kindTexture=info and info.texture,mtype=info and info.type}
     end
     local function matches(f,a)
         if f.kind and a.name~=f.kind then return false end
+        if f.type and a.mtype~=f.type then return false end
         if f.damage and (not a.damage or a.damage>f.damage or (f.exact and a.raw~=0)) then return false end
         if f.min and (not a.damage or a.damage<f.min) then return false end
-        if f.quality and (not a.quality or a.quality<f.quality) then return false end
-        if f.rank and a.rank~=f.rank then return false end
+        if f.qmin and (not a.quality or a.quality<f.qmin) then return false end
+        if f.qmax and (not a.quality or a.quality>f.qmax) then return false end
+        if f.rankMin and (not a.rank or a.rank<f.rankMin) then return false end
+        if f.rankMax and (not a.rank or a.rank>f.rankMax) then return false end
         if f.score and (not a.score or a.score<f.score) then return false end
         return true
     end
@@ -766,8 +988,11 @@ do
             edgeLine(0,0,0,1,d,d+w,w,d+w,c)
             edgeLine(1,0,1,1,-d-w,d+w,w,d+w,c)
         end
-        ring(2,6,halo)
-        ring(4,2.5,crimson)
+        ring(1.5,10,glow1)
+        ring(2.5,6,glow2)
+        ring(3.5,4,glow3)
+        ring(4.5,2.4,glow4)
+        ring(5.2,1.2,glow5)
         return {widget=panel,slot=slot}
     end
     local function detach(w)
@@ -788,19 +1013,39 @@ do
             detach(p.bar)
         end
     end
-    local function put(p,x,y,w,h,caption,fn)
+    local function put(p,x,y,w,h,caption,fn,opts)
         -- Match the workbench: never stretch the native decorative skin.
-        local border=rect(p,x,y,w,h,edge)
-        local base=color(.026,.021,.017)
+        opts=opts or {}
+        local borderColor=opts.border or edge
+        local border=rect(p,x,y,w,h,borderColor)
+        local base=opts.bg or color(.026,.021,.017)
         local fill=rect(p,x+1,y+1,w-2,h-2,base)
-        local title=label(p,x+8,y+(h-26)/2,w-16,26,caption,ivory,2)
+        local icon
+        if opts.icon then
+            local ok,image=pcall(function()
+                local img=new("Image",p.sheet)
+                img:SetBrushFromTexture(opts.icon,false)
+                img:SetVisibility(3)
+                img:SetColorAndOpacity(color(1,1,1,1))
+                return img
+            end)
+            if ok and image then
+                icon=image
+                place(p,icon,x+8,y+(h-26)/2,26,26)
+            end
+        end
+        local left=icon and 38 or 8
+        local pad=opts.padRight or 0
+        local title=label(p,x+left,y+(h-26)/2,icon and (w-46-pad) or (w-16-pad),26,caption,opts.text or ivory,2)
         local b=create(p,StaticFindObject(BUTTON),caption)
         b:SetVisibility(0)
         b:SetRenderOpacity(0)
         place(p,b,x,y,w,h)
         local id=address(b)
         p.actions[id]=fn
-        p.skins[id]={button=b,title=title,border=border,fill=fill,base=base}
+        p.skins[id]={button=b,title=title,border=border,fill=fill,base=base,
+            borderColor=borderColor,hoverBorder=opts.hoverBorder or ivory,
+            hoverFill=opts.hoverBg or color(.096,.058,.026),text=opts.text or ivory}
         return b
     end
     local function closeMenu(p)
@@ -812,8 +1057,10 @@ do
 
     local function describe(p,key,v)
         if v==nil then return "全部" end
+        if key=="qmin" or key=="qmax" or key=="quality" then
+            return p.names:GetText_MineralQuality(v,p.controller):ToString()
+        end
         if key=="rank" then return "R"..v end
-        if key=="quality" then return p.names:GetText_MineralQuality(v,p.controller):ToString() end
         return tostring(v)
     end
     local function showMenu(p,key,page)
@@ -821,7 +1068,7 @@ do
         if not p.list then p.owner:HideHoverInfo() end
         local field=p.fields[key]
         local grid=key=="kind"
-        local quality=key=="quality"
+        local quality=key=="qmin" or key=="qmax"
         local cols=grid and 5 or quality and 1 or 3
         local perPage=grid and 50 or 18
         local options=field.values
@@ -845,9 +1092,10 @@ do
         rect(p,0,0,width,height,black):SetVisibility(0)
         rect(p,0,0,width,1,gold)
         rect(p,0,height-1,width,1,gold)
-        local function option(x,y,w,text,fn)
-            local b=put(p,x,y,w,42,text,fn)
+        local function option(x,y,w,text,fn,opts)
+            local b=put(p,x,y,w,42,text,fn,opts)
             menu.ids[#menu.ids+1]=address(b)
+            return b
         end
         if grid then
             label(p,14,15,236,28,"宝石种类  ·  "..#options.." 种",ivory)
@@ -863,12 +1111,28 @@ do
             local v=options[first+i] -- index zero clears this condition
             local x=11+(i%cols)*cell
             local y=header+math.floor(i/cols)*46
-            option(x,y,cell-6,describe(p,key,v),function()
+            local text=describe(p,key,v)
+            local opts
+            if grid and v~=nil then
+                local tint=p.kindTint and p.kindTint[text]
+                if tint then
+                    opts={bg=tint.bg,text=tint.text,hoverBg=tint.hoverBg,
+                        border=tint.border,hoverBorder=tint.hoverBorder,icon=tint.icon}
+                end
+            end
+            option(x,y,cell-6,text,function()
                 p.filter[key]=v
                 p.dirty=true
                 closeMenu(p)
-            end)
-            if p.filter[key]==v then rect(p,x+6,y+10,3,22,rose) end
+            end,opts)
+            if p.filter[key]==v then
+                if grid then
+                    rect(p,x,y,cell-6,2,ivory)
+                    rect(p,x,y+40,cell-6,2,ivory)
+                else
+                    rect(p,x+6,y+10,3,22,rose)
+                end
+            end
         end
         p.sheet=old
     end
@@ -883,32 +1147,39 @@ do
         path(p,{336,y+18,343,y+25,350,y+18},gold,2)
     end
 
-    local function numberBox(p,x,hint)
+    local function numberBox(p,x,y,hint,suffix)
         local box=new("EditableTextBox",p.sheet)
         local style=box.WidgetStyle
         style.BackgroundColor.SpecifiedColor=color(.045,.034,.03)
         style.BackgroundColor.ColorUseRule=0
         style.TextStyle.Font.Size=16
         box:SetHintText(FText(hint))
-        place(p,box,x,164,75,38)
-        label(p,x+76,169,25,28,"%",muted,2)
+        place(p,box,x,y,75,38)
+        if suffix then label(p,x+76,y+5,25,28,suffix,muted,2) end
         return box
     end
     local function readRange(p)
         local f=p.filter
         local low,high=p.low:GetText():ToString(),p.high:GetText():ToString()
-        if low==f.lowText and high==f.highText then return end
-        f.lowText,f.highText=low,high
-        f.exact=nil
-        local function parse(s)
+        local rlow,rhigh="",""
+        if p.rankLow then rlow,rhigh=p.rankLow:GetText():ToString(),p.rankHigh:GetText():ToString() end
+        if low==f.lowText and high==f.highText and rlow==f.rankLowText and rhigh==f.rankHighText then return end
+        local damageChanged=low~=f.lowText or high~=f.highText
+        f.lowText,f.highText,f.rankLowText,f.rankHighText=low,high,rlow,rhigh
+        if damageChanged then f.exact=nil end
+        local function parse(s,maxValue)
             if s=="" then return nil end
-            if not s:match("^%d+$") or tonumber(s)>100 then return false end
+            if not s:match("^%d+$") or tonumber(s)>maxValue then return false end
             return tonumber(s)
         end
-        f.min,f.damage=parse(low),parse(high)
-        f.error=nil
-        if f.min==false or f.damage==false then f.error="请输入 0 到 100 的整数"
-        elseif f.min and f.damage and f.min>f.damage then f.error="破损下限不能高于上限" end
+        f.min,f.damage=parse(low,100),parse(high,100)
+        f.rankMin,f.rankMax=parse(rlow,10),parse(rhigh,10)
+        f.rangeError=nil
+        if f.min==false or f.damage==false then f.rangeError="请输入 0 到 100 的整数"
+        elseif f.min and f.damage and f.min>f.damage then f.rangeError="破损下限不能高于上限" end
+        f.rankError=nil
+        if f.rankMin==false or f.rankMax==false then f.rankError="宝石等级请输入 0 到 10 的整数"
+        elseif f.rankMin and f.rankMax and f.rankMin>f.rankMax then f.rankError="宝石等级下限不能高于上限" end
         p.dirty=true
     end
     local function setRange(p,a,b)
@@ -919,7 +1190,13 @@ do
     local function reset(p)
         closeMenu(p)
         p.filter={}
-        setRange(p)
+        p.low:SetText(FText(""))
+        p.high:SetText(FText(""))
+        if p.rankLow then
+            p.rankLow:SetText(FText(""))
+            p.rankHigh:SetText(FText(""))
+        end
+        readRange(p)
         p.dirty=true
     end
     local function toggle(p)
@@ -941,7 +1218,7 @@ do
         p.bar:SetVisibility(4)
         local slot=parent:AddChildToCanvas(p.bar)
         slot:SetAnchors({Minimum={X=1,Y=0},Maximum={X=1,Y=0}})
-        slot:SetSize({X=382,Y=380})
+        slot:SetSize({X=382,Y=428})
         slot:SetPosition({X=p.list and -410 or -424,Y=p.list and 18 or 24})
         slot:SetZOrder(96)
         if not p.list then
@@ -956,29 +1233,44 @@ do
         rect(p,0,0,3,52,rose)
         p.count=label(p,12,12,166,28,"",rose,2)
         p.toggle=put(p,184,4,192,44,"宝石筛选",function()toggle(p)end)
-        p.drawer=place(p,new("CanvasPanel",p.bar),0,56,382,314)
+        p.drawer=place(p,new("CanvasPanel",p.bar),0,56,382,360)
         p.sheet=p.drawer
-        rect(p,0,0,382,314,black):SetVisibility(0)
+        rect(p,0,0,382,360,black):SetVisibility(0)
         rect(p,0,0,382,1,gold)
-        rect(p,0,313,382,1,gold)
+        rect(p,0,359,382,1,gold)
         picker(p,"kind","宝石种类",{},12)
+        picker(p,"type","矿物类型",{},62)
         if p.list then
-            picker(p,"score","最低切割分",{50,60,70,80,90,100,110,120,130,140,150},62)
+            picker(p,"score","最低切割分",{50,60,70,80,90,100,110,120,130,140,150},112)
         else
-            picker(p,"rank","矿物等级",{0,1,2,3,4,5,6,7,8,9,10},62)
+            label(p,16,118,108,27,"宝石等级",muted)
+            p.rankLow=numberBox(p,126,112,"0")
+            label(p,228,118,36,27,"至",muted,2)
+            p.rankHigh=numberBox(p,266,112,"10")
         end
-        picker(p,"quality","最低品质",{1,2,3,4,5,6},112)
-        label(p,16,170,108,27,"破损范围",muted)
-        p.low=numberBox(p,126,"0")
-        label(p,228,170,36,27,"至",muted,2)
-        p.high=numberBox(p,266,"100")
-        rect(p,16,213,350,1,fine)
-        p.note=label(p,12,222,358,26,"",rose,2)
-        put(p,16,256,110,44,"重置",function()reset(p)end)
-        put(p,134,256,114,44,"仅无损",function()
+        label(p,16,169,82,27,"品质范围",muted)
+        p.fields.qmin={values={1,2,3,4,5,6},y=162}
+        p.fields.qmax={values={1,2,3,4,5,6},y=162}
+        p.fields.qmin.button=put(p,126,162,100,42,"全部",function()
+            if p.menu and p.menu.key=="qmin" then closeMenu(p) else showMenu(p,"qmin") end
+        end,{padRight=26})
+        path(p,{196,180,203,187,210,180},gold,2)
+        label(p,228,169,36,27,"至",muted,2)
+        p.fields.qmax.button=put(p,266,162,100,42,"全部",function()
+            if p.menu and p.menu.key=="qmax" then closeMenu(p) else showMenu(p,"qmax") end
+        end,{padRight=26})
+        path(p,{336,180,343,187,350,180},gold,2)
+        label(p,16,218,108,27,"破损范围",muted)
+        p.low=numberBox(p,126,212,"0","%")
+        label(p,228,218,36,27,"至",muted,2)
+        p.high=numberBox(p,266,212,"100","%")
+        rect(p,16,261,350,1,fine)
+        p.note=label(p,12,270,358,26,"",rose,2)
+        put(p,16,304,110,44,"重置",function()reset(p)end)
+        put(p,134,304,114,44,"仅无损",function()
             closeMenu(p);setRange(p,"0","0");p.filter.exact=true;p.dirty=true
         end)
-        put(p,256,256,110,44,"收起",function()toggle(p)end)
+        put(p,256,304,110,44,"收起",function()toggle(p)end)
         p.drawer:SetVisibility(1)
         p.ready=true
         reset(p)
@@ -997,12 +1289,14 @@ do
         return table.concat(key,";")
     end
     local function collect(p)
-        local data,kinds={},{}
+        if not p.catalog then p.catalog=buildCatalog(p) end
+        local data,kinds,types={},{},{}
         local function add(record,id)
             if not record then return end
             record.id=id
             data[#data+1]=record
             if record.name~="" then kinds[record.name]=true end
+            if record.mtype and record.mtype~="" then types[record.mtype]=true end
         end
         if p.list then
             local items=p.owner.SortedItemArray
@@ -1027,7 +1321,7 @@ do
             for _,entry in ipairs(wrapped) do
                 local z=entry:get()
                 if valid(z) and z.InStorage and address(z.CurrentStorageMgr)==p.room then
-                    add(readStone(z),address(z))
+                    add(readStone(p,z),address(z))
                 end
             end
             p.size=#p.manager.PlacedItems
@@ -1035,18 +1329,53 @@ do
             p.settle=p.ticks+9
             p.retry=#data<p.size and (p.ticks+(p.ticks<30 and 5 or 30)) or nil
         end
-        local options={}
+        local options,typeOptions={},{}
         for name in pairs(kinds) do options[#options+1]=name end
+        for name in pairs(types) do typeOptions[#typeOptions+1]=name end
         table.sort(options)
+        table.sort(typeOptions)
+        local tints={}
+        for _,record in ipairs(data) do
+            if record.name~="" and record.kindColor and not tints[record.name] then
+                local t=gemTint(record.kindColor)
+                if t then t.icon=record.kindTexture tints[record.name]=t end
+            end
+        end
         if p.menu and p.menu.key=="kind" and table.concat(options,"/")~=table.concat(p.fields.kind.values,"/") then
             closeMenu(p)
         end
+        if p.menu and p.menu.key=="type" and table.concat(typeOptions,"/")~=table.concat(p.fields.type.values,"/") then
+            closeMenu(p)
+        end
         p.fields.kind.values=options
+        p.fields.type.values=typeOptions
+        p.kindTint=tints
         p.data,p.loaded,p.dirty=data,true,true
+        if DEBUG and not p.debugged then
+            p.debugged=true
+            local lines={"catalog="..#(p.catalog and p.catalog.list or {}).." data="..#data
+                .." kinds="..#options.." types="..#typeOptions}
+            for i=1,math.min(#(p.catalog and p.catalog.list or {}),5) do
+                local inf=p.catalog.list[i]
+                lines[#lines+1]=string.format("  mat %s type=%s col=%s tex=%s",
+                    tostring(inf.name),tostring(inf.type),
+                    tostring(inf.color and inf.color.R),tostring(inf.texture))
+            end
+            for i=1,math.min(#data,5) do
+                local d=data[i]
+                lines[#lines+1]=string.format("  rec %s mtype=%s col=%s tex=%s rank=%s",
+                    tostring(d.name),tostring(d.mtype),
+                    tostring(d.kindColor and d.kindColor.R),tostring(d.kindTexture),tostring(d.rank))
+            end
+            dlog(table.concat(lines,"\n"))
+        end
     end
     local function apply(p)
         local f=p.filter
-        local active=not f.error and (f.kind or f.min or f.damage or f.quality or f.rank or f.score)
+        local qerr=(f.qmin and f.qmax and f.qmin>f.qmax) and "品质下限不能高于上限" or nil
+        f.error=f.rangeError or f.rankError or qerr
+        local active=not f.error and (f.kind or f.type or f.min or f.damage or
+            f.qmin or f.qmax or f.rankMin or f.rankMax or f.score)
         p.hits,p.byId={},{}
         p.active=active
         if active then
@@ -1061,7 +1390,20 @@ do
             local desc=describe(p,key,f[key])
             if field.caption~=desc then
                 field.button.Text=FText(desc)
-                change(p.skins[address(field.button)].title,desc,ivory)
+                local skin=p.skins[address(field.button)]
+                local tint=ivory
+                if key=="kind" and skin then
+                    local gem=f.kind and p.kindTint and p.kindTint[f.kind]
+                    local bg=gem and gem.bg or color(.026,.021,.017)
+                    local hover=gem and gem.hoverBg or color(.096,.058,.026)
+                    local border=gem and gem.border or edge
+                    skin.base,skin.hoverFill,skin.borderColor=bg,hover,border
+                    skin.text=gem and gem.text or ivory
+                    skin.fill:SetColorAndOpacity(skin.hover and hover or bg)
+                    skin.border:SetColorAndOpacity(skin.hover and ivory or border)
+                    tint=skin.text
+                end
+                if skin then change(skin.title,desc,tint) end
                 field.caption=desc
             end
         end
@@ -1209,6 +1551,10 @@ do
             buildFinder(p)
             if restore then
                 p.filter,p.started=restore,true
+                if p.rankLow then
+                    p.rankLow:SetText(FText(restore.rankLowText or ""))
+                    p.rankHigh:SetText(FText(restore.rankHighText or ""))
+                end
                 setRange(p,restore.lowText,restore.highText)
                 if open then toggle(p) end
             end
@@ -1217,8 +1563,8 @@ do
             local hover=skin.button:IsHovered()
             if hover~=skin.hover then
                 skin.hover=hover
-                skin.border:SetColorAndOpacity(hover and ivory or edge)
-                skin.fill:SetColorAndOpacity(hover and color(.096,.058,.026) or skin.base)
+                skin.border:SetColorAndOpacity(hover and (skin.hoverBorder or ivory) or (skin.borderColor or edge))
+                skin.fill:SetColorAndOpacity(hover and (skin.hoverFill or color(.096,.058,.026)) or skin.base)
             end
         end
         if p.switching then return end
@@ -1267,9 +1613,9 @@ do
         return false
     end)
 
-    log("Workbench UI 1.2.2 loaded")
+    log("Workbench UI 1.3.0 loaded")
 end
--- AbyssProbe Workbench UI 1.2.2 END
+-- AbyssProbe Workbench UI 1.3.0 END
 
 local function click(button, route)
     if finderClick and valid(button) and finderClick(button) then return end
@@ -1305,6 +1651,10 @@ local function click(button, route)
     if ok and success then
         log((panel.request.recipe and "crafted " or "repaired ") .. panel.request.name)
         closePanel(panel)
+        if panel.request.field then
+            waiting[panel.request.key]=nil
+            reload(panel.request)
+        end
         if not panel.request.recipe and address(bench["Current Tool"]) == address(panel.request.tool) then
             bench.WBP_Workbench:UpdateToolDurability(panel.request.tool["Item Data"])
         end
@@ -1425,11 +1775,30 @@ local function onConsumption(tool)
     state.seen[id] = current
 end
 
+-- Remember depleted tools during this game session. Ore-based refills
+-- require player selection at the crafting station. Never choose their ore.
+local function retryStock(current)
+    local req=waiting[current.guid]
+    if not req then return end
+    if not valid(req.target) or address(req.pda)~=address(current.pda)
+        or current.field~=req.field or (valid(current.socket) and
+        (address(current.socket)~=address(req.target) or (current.remaining or 0)>0)) then
+        waiting[current.guid]=nil
+        return
+    end
+    req.wait=(req.wait or 0)-1
+    if req.wait>0 and address(req.bench)==address(current.bench) then return end
+    req.tool,req.bench,req.wait=current.tool,current.bench,7
+    if reload(req) then waiting[current.guid]=nil end
+end
+
 local function scan()
     installHook("click", BUTTON .. ":" .. CLICK, click)
     installHook("press", BUTTON .. ":" .. PRESS, onPress)
     installHook("benchDown", BENCH .. ":OnLMBPressed_Event", function(b) workbenchPointer(b, true) end)
     installHook("benchUp", BENCH .. ":OnLMBReleased_Event", function(b) workbenchPointer(b, false) end)
+    installHook("counterDown", COUNTER .. ":OnLMBPressed_Event", function(b) workbenchPointer(b,true) end)
+    installHook("counterUp", COUNTER .. ":OnLMBReleased_Event", function(b) workbenchPointer(b,false) end)
     installHook("wear", TOOL .. ":ModifyDurability", onConsumption)
     installHook("volume", SPRAYER .. ":ModifyVolume", onConsumption)
     local bench, controller = activeBench()
@@ -1438,7 +1807,10 @@ local function scan()
         state.seen, state.queue, state.bench, state.held = {}, {}, benchAddress, nil
         if state.panel then closePanel(state.panel) end
     end
-    if not bench then return end
+    if not bench then
+        if next(waiting) and not first("BP_GCMCPlayerController_C") then waiting={} end
+        return
+    end
 
     local seen = {}
     for _, tool in ipairs(FindAllOf("BP_Tool_C") or {}) do
@@ -1446,9 +1818,11 @@ local function scan()
         if current then
             local id = address(tool)
             seen[id] = current
+            if current.field and waiting[current.guid] and not (state.panel and state.panel.busy) then retryStock(current) end
             local before = state.seen[id]
             if before and before.guid == current.guid and before.remaining and before.remaining > 0
-                and current.remaining and current.remaining <= 0 and address(before.socket) == address(current.socket) then
+                and ((current.remaining and current.remaining<=0 and address(before.socket)==address(current.socket))
+                    or (before.field and valid(before.socket) and not valid(current.socket))) then
                 enqueue(before)
             end
         end
@@ -1456,7 +1830,7 @@ local function scan()
     state.seen = seen
     -- A tool can already be broken when picked up. Remember the selection
     -- even after dismissal so it only prompts again on the next pickup.
-    local held = seen[address(bench["Current Tool"])]
+    local held = not reception(bench) and seen[address(bench["Current Tool"])]
     if not held then
         state.held = nil
     elseif held.remaining ~= nil and held.guid ~= state.held then
@@ -1480,7 +1854,14 @@ local function scan()
 
     while #state.queue > 0 do
         local request = state.queue[1]
-        local offer = quote(request, bench)
+        if request.field and not request.searched then
+            request.searched=true
+            if reload(request) then table.remove(state.queue,1);return end
+            waiting[request.key]=request
+            request.wait=7
+        end
+        local offer
+        if not request.field or request.recipe then offer=quote(request,bench) end
         if offer and not showPanel(request, offer, controller) then return end
         table.remove(state.queue, 1)
         if offer then return end
@@ -1515,4 +1896,3 @@ LoopInGameThreadWithDelay(25, function()
 end)
 
 log("workbench repair and consumables loaded")
-

@@ -6,7 +6,7 @@
 
 ```powershell
 python installer/build.py ../AbyssProbe-1.1.2-OneClick.zip
-python installer/test_install.py dist/AbyssProbe-1.1.2-OneClick.zip
+python installer/test_install.py dist/AbyssProbe-1.3.0-OneClick.zip
 ```
 
 构建产物写入 `dist/`。测试使用临时目录模拟游戏文件结构，覆盖首次安装、重复运行、升级、备份、共用加载器、卸载、文件冲突和失败回滚。
