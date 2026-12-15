@@ -2,14 +2,18 @@
 
 **AbyssProbe** 是《[地渊珠宝匠](https://store.steampowered.com/app/3797790/)》的非官方中文 Mod。锤子、铲子用坏了，直接在加工台查看费用和用时，点一下就能维修。锯条或液罐耗尽时，也可以就地制作一个备用件。
 
-**[下载一键安装包 · 8.6 MiB](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/AbyssProbe-1.1.2-OneClick.zip)**　·　[仅下载 Lua 脚本](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/AbyssProbe-1.1.2-scripts.zip)　·　[更新记录](CHANGELOG.md)
+**[下载一键安装包 · 8.6 MiB](https://github.com/cecilenn/AbyssProbe/releases/download/v1.2.2/AbyssProbe-1.2.2-OneClick.zip)**　·　[仅下载 Lua 脚本](https://github.com/cecilenn/AbyssProbe/releases/download/v1.2.2/AbyssProbe-1.2.2-scripts.zip)　·　[更新记录](CHANGELOG.md)
 
-> **v1.1.2**　已测试 Steam Windows 版 1.0.5，使用 UE4SS 4.0.0。其他游戏版本的兼容性待确认。第一次安装请选择 **OneClick.zip**，无需另装 UE4SS。
+> **v1.2.2**　已测试 Steam Windows 版 1.0.6，使用 UE4SS 4.0.0。其他游戏版本的兼容性待确认。第一次安装请选择 **OneClick.zip**，无需另装 UE4SS。
+
+[宝石筛选使用说明](docs/gem-filter.md) · 点击名称筛选当前仓库，红色内框与商家外框可同时显示。缺少鉴定记录的原石也可能显示主矿物名称。
+
+![宝石种类选择](docs/gem-picker.png)
 
 ## 安装与升级
 
-1. 保存进度并完全退出游戏。下载 [AbyssProbe-1.1.2-OneClick.zip](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/AbyssProbe-1.1.2-OneClick.zip)，右键选择「全部解压」。
-2. 打开解压后的文件夹，确认 `Install.cmd`、`Uninstall.cmd` 和 `Files` 在一起。双击 **`Install.cmd`**，等待窗口显示 **`[OK] Install - AbyssProbe 1.1.2`**。
+1. 保存进度并完全退出游戏。下载 [AbyssProbe-1.2.2-OneClick.zip](https://github.com/cecilenn/AbyssProbe/releases/download/v1.2.2/AbyssProbe-1.2.2-OneClick.zip)，右键选择「全部解压」。
+2. 打开解压后的文件夹，确认 `Install.cmd`、`Uninstall.cmd` 和 `Files` 在一起。双击 **`Install.cmd`**，等待窗口显示 **`[OK] Install - AbyssProbe 1.2.2`**。
 3. 从 Steam 正常启动游戏。进入加工台，拿起一件耐久为 0 的可维修工具，右侧会出现面板。
 
 升级时按相同步骤安装。请保留解压后的文件夹供卸载使用。GitHub 自动生成的 **Source code** 是开发用源码，缺少加载器和可直接运行的安装包。
@@ -19,7 +23,7 @@
 <details>
 <summary><b>已经安装 UE4SS？展开查看纯脚本安装步骤</b></summary>
 
-1. 退出游戏。下载并解压 [scripts.zip](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/AbyssProbe-1.1.2-scripts.zip)。升级前把旧的 `AbyssProbe` 文件夹备份到 `Mods` 外。
+1. 退出游戏。下载并解压 [scripts.zip](https://github.com/cecilenn/AbyssProbe/releases/download/v1.2.2/AbyssProbe-1.2.2-scripts.zip)。升级前把旧的 `AbyssProbe` 文件夹备份到 `Mods` 外。
 2. 将解压得到的整个 `AbyssProbe` 文件夹复制到游戏目录下的 `GCMC\Binaries\Win64\ue4ss\Mods\`。检查目录结构，避免多套一层文件夹。
 
 ```text
@@ -63,7 +67,7 @@ Mods/
 
 ## 常见问题
 
-**安装成功但没有弹窗？** 桌上放着坏工具不会主动弹窗，先拿起来试试。也可以打开游戏目录下的 `GCMC\Binaries\Win64\ue4ss\UE4SS.log`，搜索 `Workbench UI 1.1.2 loaded` 确认脚本已加载。
+**安装成功但没有弹窗？** 桌上放着坏工具不会主动弹窗，先拿起来试试。也可以打开游戏目录下的 `GCMC\Binaries\Win64\ue4ss\UE4SS.log`，搜索 `Workbench UI 1.2.2 loaded` 确认脚本已加载。
 
 **安装器提示 DLL 冲突？** 请保留原文件。已有其他构建的 UE4SS 时，确认兼容性后按上方纯脚本步骤安装。若提示校验失败，请重新下载并完整解压。
 
@@ -75,7 +79,7 @@ Mods/
 
 ## 关于安装包
 
-一键包使用 Windows PowerShell 5.1 离线安装，将加载器和脚本放入游戏的 `GCMC\Binaries\Win64`，安装器不修改存档。可用 [SHA256SUMS.txt](https://github.com/cecilenn/AbyssProbe/releases/download/v1.1.2/SHA256SUMS.txt) 核对下载文件。
+一键包使用 Windows PowerShell 5.1 离线安装，将加载器和脚本放入游戏的 `GCMC\Binaries\Win64`，安装器不修改存档。可用 [SHA256SUMS.txt](https://github.com/cecilenn/AbyssProbe/releases/download/v1.2.2/SHA256SUMS.txt) 核对下载文件。
 
 感谢 [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) 提供 Lua 加载支持。随包附带的 UE4SS 4.0.0（构建 `30afe5ff`）采用 [MIT 许可](docs/UE4SS-LICENSE.txt)。游戏及截图中的游戏素材归原权利人所有。
 

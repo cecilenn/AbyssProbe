@@ -1,4 +1,4 @@
--- AbyssProbe 1.1.2 for ABYSSAL LAPIDARY 1.0.5 / UE4SS 4.0.0.
+-- AbyssProbe 1.2.2 for ABYSSAL LAPIDARY 1.0.6 / UE4SS 4.0.0.
 local ITEM = {
     data = "Data_17_B034672D4F65A1A6CEF7DFB95097F2B0",
     num = "Num_18_9A541F8F48D46343BB1898BF747E488D",
@@ -383,7 +383,8 @@ local function showPanel(request, offer, controller)
     return true
 end
 
--- AbyssProbe Workbench UI 1.1.2 BEGIN
+local finderClick
+-- AbyssProbe Workbench UI 1.2.2 BEGIN
 -- Inserted inside main.lua. Keep the original panel as a fallback for incompatible builds.
 do
     local classicShow, classicOffer = showPanel, setOffer
@@ -666,7 +667,7 @@ do
             local p = {request=request,controller=controller,opacity=0,closing=false,styled=true}
             local ok,err = pcall(build,p,offer)
             if ok then
-                log("UI 1.1.2 panel " .. request.name)
+                log("UI 1.2.2 panel " .. request.name)
                 return true
             end
             if valid(p.root) then p.root:RemoveFromParent() end
@@ -690,11 +691,588 @@ do
             state.panel.confirm:SetIsEnabled(false)
         end
     end
-    log("Workbench UI 1.1.2 loaded")
+    -- Gem finder. Only paint decorations; never change the native storage
+    -- material, item visibility, selection or the order of either list.
+    local finder
+    local crimson=color(2.35,.002,.03,.30)
+    local halo=color(1.5,.001,.021,.085)
+    local rose=color(1,.34,.32)
+    local detailsKey="Details_16_08FF735E42DE547762A391ADC75E158A"
+    local function percent(v)
+        if v and v>=0 and v<=1 then return math.floor(v*100+.5) end
+    end
+    local function readStone(z)
+        local name,index,material,dmg,quality={},{},{},{},{}
+        z:GetMajorMineral(name,index,material)
+        -- A stored gem can have a valid main material but no identification
+        -- entry yet. Use the same main material for the menu and the frames.
+        if not material.MineralName then return end
+        z:GetDamagedRatio(dmg)
+        z:GetMajorMaterialDominantMineralQuality(quality)
+        return {name=material.MineralName:ToString(),rank=material.GemRank,
+            damage=percent(dmg.Value),raw=dmg.Value,
+            quality=quality.MineralQuality,ore=z}
+    end
+    local function readGem(p,item)
+        local t={}
+        item[detailsKey]:ForEach(function(k,v)
+            t[k:get():ToString()]=v:get():ToString()
+        end)
+        local r={}
+        p.names:GetSimpleGemNameFromItemData(item,p.controller,r)
+        local raw=tonumber(t.DamageRatio)
+        return {name=r.Name and r.Name:ToString() or t.MineralRowName or "",
+            damage=percent(raw),raw=raw,
+            quality=tonumber(t.MineralQuality),score=tonumber(t.FacetScore)}
+    end
+    local function matches(f,a)
+        if f.kind and a.name~=f.kind then return false end
+        if f.damage and (not a.damage or a.damage>f.damage or (f.exact and a.raw~=0)) then return false end
+        if f.min and (not a.damage or a.damage<f.min) then return false end
+        if f.quality and (not a.quality or a.quality<f.quality) then return false end
+        if f.rank and a.rank~=f.rank then return false end
+        if f.score and (not a.score or a.score<f.score) then return false end
+        return true
+    end
+
+    local function stretch(slot,l,t,r,b)
+        slot:SetAnchors({Minimum={X=0,Y=0},Maximum={X=1,Y=1}})
+        slot:SetOffsets({Left=l,Top=t,Right=r,Bottom=b})
+    end
+    -- Stretch each edge relative to its parent. A separate red inset leaves
+    -- space for the merchant/quest rim around the outside of the same cell.
+    local function outline(parent,list)
+        local panel=new("CanvasPanel",parent)
+        panel:SetVisibility(3)
+        local slot
+        if list then
+            slot=parent:AddChildToOverlay(panel)
+            slot:SetHorizontalAlignment(0)
+            slot:SetVerticalAlignment(0)
+        else
+            slot=parent:AddChildToCanvas(panel)
+        end
+        local function edgeLine(ax,ay,bx,by,l,t,r,b,c)
+            local img=new("Image",panel)
+            img:SetVisibility(3)
+            img:SetColorAndOpacity(c)
+            local s=panel:AddChildToCanvas(img)
+            s:SetAnchors({Minimum={X=ax,Y=ay},Maximum={X=bx,Y=by}})
+            s:SetOffsets({Left=l,Top=t,Right=r,Bottom=b})
+        end
+        local function ring(d,w,c)
+            edgeLine(0,0,1,0,d,d,d,w,c)
+            edgeLine(0,1,1,1,d,-d-w,d,w,c)
+            edgeLine(0,0,0,1,d,d+w,w,d+w,c)
+            edgeLine(1,0,1,1,-d-w,d+w,w,d+w,c)
+        end
+        ring(2,6,halo)
+        ring(4,2.5,crimson)
+        return {widget=panel,slot=slot}
+    end
+    local function detach(w)
+        if valid(w) and valid(w:GetParent()) then w:RemoveFromParent() end
+    end
+    local function clearMarks(p)
+        for _,frame in pairs(p.rowsById) do detach(frame.widget) end
+        p.rowsById={}
+        if valid(p.layer) then p.layer:SetVisibility(1) end
+        p.lastView=nil
+    end
+    local function dispose()
+        local p=finder
+        finder=nil
+        if p then
+            clearMarks(p)
+            detach(p.layer)
+            detach(p.bar)
+        end
+    end
+    local function put(p,x,y,w,h,caption,fn)
+        -- Match the workbench: never stretch the native decorative skin.
+        local border=rect(p,x,y,w,h,edge)
+        local base=color(.026,.021,.017)
+        local fill=rect(p,x+1,y+1,w-2,h-2,base)
+        local title=label(p,x+8,y+(h-26)/2,w-16,26,caption,ivory,2)
+        local b=create(p,StaticFindObject(BUTTON),caption)
+        b:SetVisibility(0)
+        b:SetRenderOpacity(0)
+        place(p,b,x,y,w,h)
+        local id=address(b)
+        p.actions[id]=fn
+        p.skins[id]={button=b,title=title,border=border,fill=fill,base=base}
+        return b
+    end
+    local function closeMenu(p)
+        if not p.menu then return end
+        for _,id in ipairs(p.menu.ids) do p.actions[id]=nil;p.skins[id]=nil end
+        detach(p.menu.widget)
+        p.menu=nil
+    end
+
+    local function describe(p,key,v)
+        if v==nil then return "全部" end
+        if key=="rank" then return "R"..v end
+        if key=="quality" then return p.names:GetText_MineralQuality(v,p.controller):ToString() end
+        return tostring(v)
+    end
+    local function showMenu(p,key,page)
+        closeMenu(p)
+        if not p.list then p.owner:HideHoverInfo() end
+        local field=p.fields[key]
+        local grid=key=="kind"
+        local quality=key=="quality"
+        local cols=grid and 5 or quality and 1 or 3
+        local perPage=grid and 50 or 18
+        local options=field.values
+        local pages=math.max(1,math.ceil((#options+1)/perPage))
+        page=math.min(pages,math.max(1,page or 1))
+        local first=(page-1)*perPage
+        local n=math.min(perPage,#options+1-first)
+        local cell=grid and 158 or quality and 366 or 122
+        local width=cols*cell+16
+        local header=grid and 60 or 10
+        local height=header+math.ceil(n/cols)*46+10
+        local left=grid and -width-10 or 0
+        local top=grid and 56 or 56+field.y+46
+        local old=p.sheet
+        p.sheet=p.bar
+        local panel=place(p,new("CanvasPanel",p.bar),left,top,width,height)
+        panel.Slot:SetZOrder(10)
+        p.sheet=panel
+        local menu={widget=panel,key=key,ids={}}
+        p.menu=menu
+        rect(p,0,0,width,height,black):SetVisibility(0)
+        rect(p,0,0,width,1,gold)
+        rect(p,0,height-1,width,1,gold)
+        local function option(x,y,w,text,fn)
+            local b=put(p,x,y,w,42,text,fn)
+            menu.ids[#menu.ids+1]=address(b)
+        end
+        if grid then
+            label(p,14,15,236,28,"宝石种类  ·  "..#options.." 种",ivory)
+            if pages>1 then
+                option(280,9,105,"上一页",function()showMenu(p,key,(page-2)%pages+1)end)
+                label(p,391,15,80,28,page.." / "..pages,muted,2)
+                option(477,9,105,"下一页",function()showMenu(p,key,page%pages+1)end)
+            end
+            option(width-116,9,106,"关闭",function()closeMenu(p)end)
+            rect(p,12,55,width-24,1,fine)
+        end
+        for i=0,n-1 do
+            local v=options[first+i] -- index zero clears this condition
+            local x=11+(i%cols)*cell
+            local y=header+math.floor(i/cols)*46
+            option(x,y,cell-6,describe(p,key,v),function()
+                p.filter[key]=v
+                p.dirty=true
+                closeMenu(p)
+            end)
+            if p.filter[key]==v then rect(p,x+6,y+10,3,22,rose) end
+        end
+        p.sheet=old
+    end
+
+    local function picker(p,key,caption,options,y)
+        local field={values=options,y=y}
+        p.fields[key]=field
+        label(p,16,y+7,108,27,caption,muted)
+        field.button=put(p,126,y,240,42,"全部",function()
+            if p.menu and p.menu.key==key then closeMenu(p) else showMenu(p,key) end
+        end)
+        path(p,{336,y+18,343,y+25,350,y+18},gold,2)
+    end
+
+    local function numberBox(p,x,hint)
+        local box=new("EditableTextBox",p.sheet)
+        local style=box.WidgetStyle
+        style.BackgroundColor.SpecifiedColor=color(.045,.034,.03)
+        style.BackgroundColor.ColorUseRule=0
+        style.TextStyle.Font.Size=16
+        box:SetHintText(FText(hint))
+        place(p,box,x,164,75,38)
+        label(p,x+76,169,25,28,"%",muted,2)
+        return box
+    end
+    local function readRange(p)
+        local f=p.filter
+        local low,high=p.low:GetText():ToString(),p.high:GetText():ToString()
+        if low==f.lowText and high==f.highText then return end
+        f.lowText,f.highText=low,high
+        f.exact=nil
+        local function parse(s)
+            if s=="" then return nil end
+            if not s:match("^%d+$") or tonumber(s)>100 then return false end
+            return tonumber(s)
+        end
+        f.min,f.damage=parse(low),parse(high)
+        f.error=nil
+        if f.min==false or f.damage==false then f.error="请输入 0 到 100 的整数"
+        elseif f.min and f.damage and f.min>f.damage then f.error="破损下限不能高于上限" end
+        p.dirty=true
+    end
+    local function setRange(p,a,b)
+        p.low:SetText(FText(a or ""))
+        p.high:SetText(FText(b or ""))
+        readRange(p)
+    end
+    local function reset(p)
+        closeMenu(p)
+        p.filter={}
+        setRange(p)
+        p.dirty=true
+    end
+    local function toggle(p)
+        closeMenu(p)
+        readRange(p)
+        p.open=not p.open
+        p.started=true
+        p.drawer:SetVisibility(p.open and 4 or 1)
+        p.dirty=true
+    end
+    local function buildFinder(p)
+        local parent=p.parent
+        p.skins={}
+        p.actions,p.fields,p.frames,p.rowsById,p.data={},{},{},{},{}
+        p.text=StaticFindObject(TEXT)
+        p.lib=StaticFindObject('/Script/UMG.Default__WidgetBlueprintLibrary')
+        p.names=StaticFindObject('/Game/AGCMC/Misc/FunctionLibraryGCMC.Default__FunctionLibraryGCMC_C')
+        p.bar=new("CanvasPanel",parent)
+        p.bar:SetVisibility(4)
+        local slot=parent:AddChildToCanvas(p.bar)
+        slot:SetAnchors({Minimum={X=1,Y=0},Maximum={X=1,Y=0}})
+        slot:SetSize({X=382,Y=380})
+        slot:SetPosition({X=p.list and -410 or -424,Y=p.list and 18 or 24})
+        slot:SetZOrder(96)
+        if not p.list then
+            p.layer=new("CanvasPanel",parent)
+            p.layer:SetVisibility(3)
+            local layerSlot=parent:AddChildToCanvas(p.layer)
+            stretch(layerSlot,0,0,0,0)
+            layerSlot:SetZOrder(1)
+        end
+        p.sheet=p.bar
+        rect(p,0,0,382,52,black):SetVisibility(0)
+        rect(p,0,0,3,52,rose)
+        p.count=label(p,12,12,166,28,"",rose,2)
+        p.toggle=put(p,184,4,192,44,"宝石筛选",function()toggle(p)end)
+        p.drawer=place(p,new("CanvasPanel",p.bar),0,56,382,314)
+        p.sheet=p.drawer
+        rect(p,0,0,382,314,black):SetVisibility(0)
+        rect(p,0,0,382,1,gold)
+        rect(p,0,313,382,1,gold)
+        picker(p,"kind","宝石种类",{},12)
+        if p.list then
+            picker(p,"score","最低切割分",{50,60,70,80,90,100,110,120,130,140,150},62)
+        else
+            picker(p,"rank","矿物等级",{0,1,2,3,4,5,6,7,8,9,10},62)
+        end
+        picker(p,"quality","最低品质",{1,2,3,4,5,6},112)
+        label(p,16,170,108,27,"破损范围",muted)
+        p.low=numberBox(p,126,"0")
+        label(p,228,170,36,27,"至",muted,2)
+        p.high=numberBox(p,266,"100")
+        rect(p,16,213,350,1,fine)
+        p.note=label(p,12,222,358,26,"",rose,2)
+        put(p,16,256,110,44,"重置",function()reset(p)end)
+        put(p,134,256,114,44,"仅无损",function()
+            closeMenu(p);setRange(p,"0","0");p.filter.exact=true;p.dirty=true
+        end)
+        put(p,256,256,110,44,"收起",function()toggle(p)end)
+        p.drawer:SetVisibility(1)
+        p.ready=true
+        reset(p)
+        p.size=0
+    end
+
+    -- Same-size swaps and auto-arrange do not necessarily change the item count.
+    local function arrangement(manager)
+        local items=manager.PlacedItems
+        local key={}
+        for i=1,#items do
+            local it=items[i]
+            local pt=it.position
+            key[i]=table.concat({it.Guid.A,it.Guid.B,it.Guid.C,it.Guid.D,pt.X,pt.Y,it.RotationSteps},":")
+        end
+        return table.concat(key,";")
+    end
+    local function collect(p)
+        local data,kinds={},{}
+        local function add(record,id)
+            if not record then return end
+            record.id=id
+            data[#data+1]=record
+            if record.name~="" then kinds[record.name]=true end
+        end
+        if p.list then
+            local items=p.owner.SortedItemArray
+            local order={}
+            for i=1,#items do
+                local item=items[i]
+                local id=itemGuid(item)
+                order[i]=id or "-"
+                if id then
+                    local a=p.memo[id]
+                    if not a then a=readGem(p,item);p.memo[id]=a end
+                    add(a,id)
+                end
+            end
+            local signature=table.concat(order,",")
+            if p.loaded and signature==p.order then return end
+            p.order=signature
+            p.size=#items
+        else
+            local wrapped={}
+            p.owner:GatherViewedOres(false,wrapped)
+            for _,entry in ipairs(wrapped) do
+                local z=entry:get()
+                if valid(z) and z.InStorage and address(z.CurrentStorageMgr)==p.room then
+                    add(readStone(z),address(z))
+                end
+            end
+            p.size=#p.manager.PlacedItems
+            p.order=arrangement(p.manager)
+            p.settle=p.ticks+9
+            p.retry=#data<p.size and (p.ticks+(p.ticks<30 and 5 or 30)) or nil
+        end
+        local options={}
+        for name in pairs(kinds) do options[#options+1]=name end
+        table.sort(options)
+        if p.menu and p.menu.key=="kind" and table.concat(options,"/")~=table.concat(p.fields.kind.values,"/") then
+            closeMenu(p)
+        end
+        p.fields.kind.values=options
+        p.data,p.loaded,p.dirty=data,true,true
+    end
+    local function apply(p)
+        local f=p.filter
+        local active=not f.error and (f.kind or f.min or f.damage or f.quality or f.rank or f.score)
+        p.hits,p.byId={},{}
+        p.active=active
+        if active then
+            for _,record in ipairs(p.data) do
+                if matches(f,record) then
+                    p.hits[#p.hits+1]=record
+                    p.byId[record.id]=true
+                end
+            end
+        end
+        for key,field in pairs(p.fields) do
+            local desc=describe(p,key,f[key])
+            if field.caption~=desc then
+                field.button.Text=FText(desc)
+                change(p.skins[address(field.button)].title,desc,ivory)
+                field.caption=desc
+            end
+        end
+        local count=#p.hits
+        local hint=f.error or (not active and "选择条件后，仅标记匹配项" or
+            ((f.exact and "无损 " or "命中 ")..count.."  /  当前"..(p.list and "列表 " or "仓库 ")..p.size))
+        change(p.note,hint,(active or f.error) and rose or muted)
+        change(p.count,f.error and "范围有误" or active and (count.." / "..p.size) or "未筛选",active and rose or muted)
+        p.dirty,p.lastView=false,nil
+        if count==0 then clearMarks(p) end
+    end
+    local function rows(p)
+        -- ListView recycles entry widgets on scroll. Key by row, then
+        -- validate its current item GUID, not the original visible index.
+        local seen={}
+        for _,entry in ipairs(p.owner.ListView_Inventory_0:GetDisplayedEntryWidgets()) do
+            local row=entry:get()
+            if valid(row) and p.byId[itemGuid(row.ItemData)] then
+                local parent=row.WBP_Button:GetParent()
+                local id=address(parent)
+                if id then
+                    seen[id]=true
+                    local old=p.rowsById[id]
+                    if not old or not valid(old.widget) then p.rowsById[id]=outline(parent,true) end
+                end
+            end
+        end
+        for id,frame in pairs(p.rowsById) do
+            if not seen[id] then detach(frame.widget);p.rowsById[id]=nil end
+        end
+    end
+    local function paintStones(p)
+        local pc,st=p.controller,p.owner
+        local size=p.layout:GetViewportSize(pc)
+        local scale=p.layout:GetViewportScale(pc)
+        if size.X<=0 or scale<=0 then return end
+        local base={}
+        pc:ProjectWorldLocationToScreen(st.Position_BottomLeft,base,false)
+        if not base.X then return end
+        local zoom=st.Camera.OrthoWidth
+        if zoom<=0 then return end
+        local key=table.concat({zoom,size.X,size.Y,scale},":")
+        if key==p.lastView and p.ticks~=p.settle and (not p.repaint or p.ticks<p.repaint) then
+            -- Orthographic pan is a uniform translation for every cell.
+            local dx,dy=(base.X-p.baseX)/scale,(base.Y-p.baseY)/scale
+            if dx~=p.dx or dy~=p.dy then
+                p.layer:SetRenderTranslation({X=dx,Y=dy})
+                p.dx,p.dy=dx,dy
+            end
+            return
+        end
+        p.baseX,p.baseY,p.dx,p.dy=base.X,base.Y,0,0
+        p.layer:SetRenderTranslation({X=0,Y=0})
+        local units=size.X/zoom/scale
+        local used=0
+        for _,rec in ipairs(p.hits) do
+            local z=rec.ore
+            if valid(z) and address(z.CurrentStorageMgr)==p.room and valid(z.StoragePlane) then
+                local plane=z.StoragePlane
+                local center={}
+                if plane:IsVisible() and pc:ProjectWorldLocationToScreen(plane:K2_GetComponentLocation(),center,false) then
+                    local factor=plane:K2_GetComponentScale()
+                    local w,h=math.abs(factor.X)*100*units,math.abs(factor.Y)*100*units
+                    local x,y=center.X/scale-w/2,center.Y/scale-h/2
+                    if w>0 and h>0 then
+                        used=used+1
+                        local frame=p.frames[used] or outline(p.layer,false)
+                        p.frames[used]=frame
+                        frame.slot:SetPosition({X=x,Y=y})
+                        frame.slot:SetSize({X=w,Y=h})
+                        frame.widget:SetVisibility(3)
+                    end
+                end
+            end
+        end
+        for i=used+1,#p.frames do p.frames[i].widget:SetVisibility(1) end
+        p.layer:SetVisibility(3)
+        -- Native storage can finish moving planes after the room already switched.
+        p.repaint=used<#p.hits and p.ticks+3 or nil
+        p.lastView=key
+    end
+    local function context(pc)
+        if valid(pc.WBP_CharacterWindow) and pc.WBP_CharacterWindow:IsInViewport() then
+            local page=pc.WBP_CharacterWindow.Page_Inventory
+            if valid(page) and page.CurrentItemType==3 and page:IsVisible() and valid(page:GetParent()) then
+                local host=page:GetParent()
+                local switch=host:GetParent()
+                if valid(switch) and address(switch:GetActiveWidget())==address(host) then
+                    return page,page.WidgetTree.RootWidget
+                end
+            end
+            return
+        end
+        local st=pc:GetViewTarget()
+        local cls=StaticFindObject("/Game/AGCMC/OreAndGem/OreStorage/BP_OreStorage.BP_OreStorage_C")
+        if valid(st) and valid(cls) and st:IsA(cls) and valid(st.StorageMgr) then
+            local room=st.StorageMgr:GetViewedStorage()
+            if not valid(room) then return end
+            local ui=st.WBP_Storage
+            if valid(ui) and ui:IsInViewport() and ui:IsVisible() and ui.InShowState
+                and valid(ui.CanvasPanel_Main) and valid(ui.WidgetSwitcher_0)
+                and address(ui.WidgetSwitcher_0:GetActiveWidget())==address(ui.CanvasPanel_Main) then
+                return st,ui.CanvasPanel_Main,room
+            end
+            local resident=first("UI_Resident_C")
+            if valid(resident) then return st,resident.WidgetTree.RootWidget,room end
+        end
+    end
+    -- Hide old markers synchronously, before the native page changes. The
+    -- polling check below also handles changes that bypass SwitchRoom.
+    local function hookRooms()
+        if hooks.rooms then return end
+        local path="/Script/GCMC.OreStoragePages:SwitchRoom"
+        if not valid(StaticFindObject(path)) then return end
+        local ok,id=pcall(RegisterHook,path,function()
+            local p=finder
+            if p and not p.list and p.started then
+                p.switching=true
+                guarded(function()
+                    clearMarks(p)
+                    closeMenu(p)
+                    change(p.count,"…",muted)
+                    change(p.note,"正在切换仓库",muted)
+                end)
+            end
+        end,function()
+            local p=finder
+            if p and not p.list then p.switching,p.changed=false,true end
+        end)
+        if ok then hooks.rooms=id end
+    end
+    local function updateFinder()
+        local pc=first("BP_GCMCPlayerController_C")
+        if not pc then dispose();return end
+        local owner,parent,room=context(pc)
+        if not valid(parent) then dispose();return end
+        local p=finder
+        if not p or address(p.parent)~=address(parent) or not valid(p.bar) or address(p.owner)~=address(owner) then
+            local restore=p and address(p.owner)==address(owner) and p.started and p.filter
+            local open=restore and p.open
+            dispose()
+            p={controller=pc,owner=owner,parent=parent,list=room==nil,room=address(room),manager=room,
+                memo={},ticks=0,layout=StaticFindObject("/Script/UMG.Default__WidgetLayoutLibrary")}
+            finder=p
+            buildFinder(p)
+            if restore then
+                p.filter,p.started=restore,true
+                setRange(p,restore.lowText,restore.highText)
+                if open then toggle(p) end
+            end
+        end
+        for _,skin in pairs(p.skins) do
+            local hover=skin.button:IsHovered()
+            if hover~=skin.hover then
+                skin.hover=hover
+                skin.border:SetColorAndOpacity(hover and ivory or edge)
+                skin.fill:SetColorAndOpacity(hover and color(.096,.058,.026) or skin.base)
+            end
+        end
+        if p.switching then return end
+        if p.changed or p.room~=address(room) then
+            closeMenu(p)
+            clearMarks(p)
+            p.changed,p.retry,p.repaint=nil,nil,nil
+            p.room,p.manager,p.loaded,p.hits,p.data=address(room),room,false,{},{}
+            p.ticks=0
+        end
+        if not p.list then hookRooms() end
+        if not p.started then
+            if p.dirty then apply(p) end
+            return
+        end
+        if p.open then
+            readRange(p)
+            if p.menu and not p.list and #owner.HoverInforms>0 then owner:HideHoverInfo() end
+        end
+        if not p.open and not p.dirty and p.loaded and not p.active then return end
+        p.ticks=p.ticks+1
+        local n=p.list and #owner.SortedItemArray or #room.PlacedItems
+        if not p.list and (room.bIsDragging or owner.InDrag) then
+            p.layer:SetVisibility(1)
+            p.lastView,p.moved=nil,true
+            return
+        end
+        if not p.loaded or n~=p.size or p.moved or (p.retry and p.ticks>=p.retry) or
+            (p.ticks%10==0 and (p.list or p.order~=arrangement(room))) then
+            p.moved=false
+            collect(p)
+        end
+        if p.dirty then apply(p) end
+        if #p.hits==0 then return end
+        if p.list then rows(p) else
+            paintStones(p)
+        end
+    end
+    finderClick=function(button)
+        local p=finder
+        local fn=p and valid(p.bar) and p.actions[address(button)]
+        if fn then fn();return true end
+    end
+    LoopInGameThreadWithDelay(65,function()
+        guarded(updateFinder)
+        return false
+    end)
+
+    log("Workbench UI 1.2.2 loaded")
 end
--- AbyssProbe Workbench UI 1.1.2 END
+-- AbyssProbe Workbench UI 1.2.2 END
 
 local function click(button, route)
+    if finderClick and valid(button) and finderClick(button) then return end
     local panel = state.panel
     if not panel or panel.closing or panel.opacity < 0.5 or not valid(button) then return end
     local dismiss = address(button) == address(panel.dismiss)
